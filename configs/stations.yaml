@@ -1,0 +1,45 @@
+# Station-to-instrument model assignments are pending.
+# Current conversion multiplies counts by channel scalar factors only.
+# Frequency-dependent instrument response correction is pending.
+# Site order defines the station slots. Channel IDs are network.station.location.channel.
+component_order: [E, N, Z]
+volcanoes:
+  LDM:
+    ARA: {E: TC.ARAE.MM.HHE, N: TC.ARAN.MM.HHN, Z: TC.ARAZ.MM.HHZ}
+    BRC: {E: TC.BRCE.MM.HHE, N: TC.BRCN.MM.HHN, Z: TC.BRCZ.MM.HHZ}
+    CLD: {E: TC.CLDE.MM.HHE, N: TC.CLDN.MM.HHN, Z: TC.CLDZ.MM.HHZ}
+    CO2: {E: TC.CO2E.MM.HHE, N: TC.CO2N.MM.HHN, Z: TC.CO2Z.MM.HHZ}
+    MAU: {E: TC.MAUE.MM.HHE, N: TC.MAUN.MM.HHN, Z: TC.MAUZ.MM.HHZ}
+    NI2: {E: TC.NI2E.MM.HHE, N: TC.NI2N.MM.HHN, Z: TC.NI2Z.MM.HHZ}
+    PUE: {E: TC.PUEE.MM.HHE, N: TC.PUEN.MM.HHN, Z: TC.PUEZ.MM.HHZ}
+  VCA:
+    AL2: {E: TC.AL2E.QQ.HHE, N: TC.AL2N.QQ.HHN, Z: TC.AL2Z.QQ.HHZ}
+    CHP: {E: TC.CHPE.VV.HHE, N: TC.CHPN.VV.HHN, Z: TC.CHPZ.VV.HHZ}
+    CV2: {Z: TC.CV2Z.VV.HLZ}
+    KIK: {E: TC.KIKE.VV.HHE, N: TC.KIKN.VV.HHN, Z: TC.KIKZ.VV.HHZ}
+    MRN: {E: TC.MRNE.VV.HHE, N: TC.MRNN.VV.HHN, Z: TC.MRNZ.VV.HHZ}
+    PCH: {E: TC.PCHE.VV.HHE, N: TC.PCHN.VV.HHN, Z: TC.PCHZ.VV.HHZ}
+    TRA: {E: TC.TRAE.VV.HHE, N: TC.TRAN.VV.HHN, Z: TC.TRAZ.VV.HHZ}
+    VN2: {E: TC.VN2E.VV.HHE, N: TC.VN2N.VV.HHN, Z: TC.VN2Z.VV.HHZ}
+    VT2: {E: TC.VT2E.VV.HHE, N: TC.VT2N.VV.HHN, Z: TC.VT2Z.VV.HHZ}
+
+# Inventory codes are CSV labels. Channel aliases are keyed by component.
+site_metadata:
+  LDM:
+    ARA: {inventory_code: 'TATARA', latitude: -35.78647, longitude: -70.77822, group: "V. Maule"}
+    BRC: {inventory_code: 'T38836'}
+    CLD: {inventory_code: 'ADALICIO', latitude: -35.950838, longitude: -70.586738, group: "V. Maule"}
+    CO2: {inventory_code: 'T6A73_C1115'}
+    MAU: {inventory_code: 'L400001567', latitude: -36.067, longitude: -70.534, group: "V. Maule"}
+    NI2: {inventory_code: '1836', latitude: -36.1, longitude: -70.574, group: "V. Maule", channel_aliases: {Z: "NIEZ (MM)"}}
+    PUE: {inventory_code: 'T4R29_A1784', latitude: -36.048, longitude: -70.457, group: "V. Maule"}
+  VCA:
+    AL2: {inventory_code: 'G11305VS', latitude: -39.52739, longitude: -71.7412, group: "V. Quetrupillan"}
+    CHP: {inventory_code: 'G11398VS', latitude: -39.4817, longitude: -71.9463, group: "V. Villarrica"}
+    CV2: {inventory_code: 'G11309VS', latitude: -39.309275, longitude: -72.161331, group: "V. Villarrica"}
+    KIK: {inventory_code: '1148', latitude: -39.4192, longitude: -71.8645, group: "V. Villarrica"}
+    MRN: {inventory_code: '001201', latitude: -39.409, longitude: -71.9362, group: "V. Villarrica"}
+    PCH: {inventory_code: 'POYO', latitude: -39.4346, longitude: -71.8709, group: "V. Villarrica"}
+    TRA: {inventory_code: 'L400001566', latitude: -39.451, longitude: -71.885, group: "V. Villarrica"}
+    VN2: {inventory_code: '1187', latitude: -39.3986, longitude: -71.9634, group: "V. Villarrica"}
+    VT2: {inventory_code: '1169', latitude: -39.434923, longitude: -71.961251, group: "V. Villarrica", channel_aliases: {Z: "VTDZ (VV)"}}

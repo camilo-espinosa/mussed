@@ -1,6 +1,14 @@
 .vscode/settings.json
 
-# Keep the data documentation, but ignore local datasets.
+/results/*
+!/results/.gitkeep
+
 /data/*
 !/data/README.md
-dataset_changes.md
+
+/.python_cache/
+__pycache__/
+*.py[cod]
+GENERAL_GUIDELINES.md
+DATASET_CHANGES.md
+PROJECT_PLAN.md
