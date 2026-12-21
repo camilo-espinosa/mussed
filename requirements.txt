@@ -6,3 +6,4 @@ matplotlib
 psutil
 h5py
 PyYAML
+tqdm
