@@ -1,1 +1,14 @@
 .vscode/settings.json
+
+/results/*
+!/results/.gitkeep
+
+/data/*
+!/data/README.md
+
+/.python_cache/
+__pycache__/
+*.py[cod]
+GENERAL_GUIDELINES.md
+DATASET_CHANGES.md
+PROJECT_PLAN.md

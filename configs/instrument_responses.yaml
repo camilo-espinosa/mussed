@@ -1,0 +1,103 @@
+# Station-to-instrument model assignments are pending.
+# Current conversion multiplies counts by channel scalar factors only.
+# Frequency-dependent instrument response correction is pending.
+# PAZ coordinates are [real, imaginary].
+models:
+  151-30:
+    gain: 98696.9
+    poles: [[-0.148, 0.14812], [-0.148, -0.14812], [-222.144, 222.144], [-222.144, -222.144]]
+    zeros: [[0, 0.0], [0, 0.0]]
+    aliases: [151-30A]
+  CMG-40TD:
+    gain: 2304000
+    poles: [[-0.02365, -0.02365], [-0.02365, 0.02365], [-180, 0.0], [-160, 0.0], [-80, 0.0]]
+    zeros: [[0, 0.0], [0, 0.0]]
+    aliases: [CMG-40T-DEM]
+  TRILLIUM 120P:
+    gain: 308000.0
+    poles: [[-0.03852, 0.03658], [-0.03852, -0.03658], [-178.0, 0.0], [-135.0, 160.0],
+      [-135.0, -160.0], [-671.0, 1154.0], [-671.0, -1154.0]]
+    zeros: [[0, 0.0], [0, 0.0], [-90.0, 0.0], [-160.7, 0.0], [-3108.0, 0.0]]
+  TRILLIUM 40:
+    gain: 110492.3
+    poles: [[-241.0, -178.0], [-241.0, 178.0], [-53.5, -719.0], [-53.5, 719.0], [-86.3, 0.0], [-0.1103, 0.111],
+      [-0.1103, -0.111]]
+    zeros: [[0, 0.0], [0, 0.0], [-68.8, 0.0], [-323.0, 0.0], [-2530.0, 0.0]]
+  CMG-6TD:
+    gain: 585800000.0
+    poles: [[-0.02356, -0.02356], [-0.02356, 0.02356], [-62.3816, 135.392], [-62.3816, -135.392], [-350, 0.0],
+      [-75, 0.0]]
+    zeros: [[0, 0.0], [0, 0.0]]
+    aliases: [CMG-6TC]
+  TRILLIUM COMPACT:
+    gain: 4.34493e+17
+    poles: [[-0.03691, 0.03702], [-0.03691, -0.03702], [-343, 0.0], [-370, 467], [-370, -467], [-836, 1522],
+      [-836, -1522], [-4900, 4700], [-4900, -4700], [-6900, 0.0], [-15000, 0.0]]
+    zeros: [[0, 0.0], [0, 0.0], [-392, 0.0], [-1960, 0.0], [-1490, 1740], [-1490, -1740]]
+sites:
+  LDM:
+    ARA:
+      channels: {E: TC.ARAE.MM.HHE, N: TC.ARAN.MM.HHN, Z: TC.ARAZ.MM.HHZ}
+      valid_from: '2013-05-06'
+      um_per_s_per_count: 0.00138
+    BRC:
+      channels: {E: TC.BRCE.MM.HHE, N: TC.BRCN.MM.HHN, Z: TC.BRCZ.MM.HHZ}
+      valid_from: '2022-04-22'
+      um_per_s_per_count: 0.002150333333333333
+    CLD:
+      channels: {E: TC.CLDE.MM.HHE, N: TC.CLDN.MM.HHN, Z: TC.CLDZ.MM.HHZ}
+      valid_from: '2013-05-09'
+      um_per_s_per_count: 0.00138
+    CO2:
+      channels: {E: TC.CO2E.MM.HHE, N: TC.CO2N.MM.HHN, Z: TC.CO2Z.MM.HHZ}
+      valid_from: '2020-01-22'
+      um_per_s_per_count: 0.000403
+    MAU:
+      channels: {E: TC.MAUE.MM.HHE, N: TC.MAUN.MM.HHN, Z: TC.MAUZ.MM.HHZ}
+      valid_from: '2012-03-28'
+      um_per_s_per_count: 0.001002
+    NI2:
+      channels: {E: TC.NI2E.MM.HHE, N: TC.NI2N.MM.HHN, Z: TC.NI2Z.MM.HHZ}
+      valid_from: '2021-03-30'
+      um_per_s_per_count: 0.002674
+    PUE:
+      channels: {E: TC.PUEE.MM.HHE, N: TC.PUEN.MM.HHN, Z: TC.PUEZ.MM.HHZ}
+      valid_from: '2013-01-31'
+      um_per_s_per_count: 0.001002
+  VCA:
+    AL2:
+      channels: {E: TC.AL2E.QQ.HHE, N: TC.AL2N.QQ.HHN, Z: TC.AL2Z.QQ.HHZ}
+      valid_from: '2016-05-30'
+      um_per_s_per_count: 0.001606
+    CHP:
+      channels: {E: TC.CHPE.VV.HHE, N: TC.CHPN.VV.HHN, Z: TC.CHPZ.VV.HHZ}
+      valid_from: '2015-12-16'
+      um_per_s_per_count: 0.002144
+    CV2:
+      channels: {Z: TC.CV2Z.VV.HLZ}
+      valid_from: '2018-04-03'
+      um_per_s_per_count: 0.002138
+    KIK:
+      channels: {E: TC.KIKE.VV.HHE, N: TC.KIKN.VV.HHN, Z: TC.KIKZ.VV.HHZ}
+      valid_from: '2013-05-16'
+      um_per_s_per_count: 0.002673
+    MRN:
+      channels: {E: TC.MRNE.VV.HHE, N: TC.MRNN.VV.HHN, Z: TC.MRNZ.VV.HHZ}
+      valid_from: '2012-04-08'
+      um_per_s_per_count: 0.001985
+    PCH:
+      channels: {E: TC.PCHE.VV.HHE, N: TC.PCHN.VV.HHN, Z: TC.PCHZ.VV.HHZ}
+      valid_from: '2015-12-16'
+      um_per_s_per_count: 0.002673
+    TRA:
+      channels: {E: TC.TRAE.VV.HHE, N: TC.TRAN.VV.HHN, Z: TC.TRAZ.VV.HHZ}
+      valid_from: '2012-04-20'
+      um_per_s_per_count: 0.002298
+    VN2:
+      channels: {E: TC.VN2E.VV.HHE, N: TC.VN2N.VV.HHN, Z: TC.VN2Z.VV.HHZ}
+      valid_from: '2010-05-18'
+      um_per_s_per_count: 0.001606
+    VT2:
+      channels: {E: TC.VT2E.VV.HHE, N: TC.VT2N.VV.HHN, Z: TC.VT2Z.VV.HHZ}
+      valid_from: '2021-04-24'
+      um_per_s_per_count: 0.002674

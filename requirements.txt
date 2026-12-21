@@ -1,0 +1,8 @@
+﻿numpy
+pandas
+scipy
+obspy
+matplotlib
+psutil
+h5py
+PyYAML
