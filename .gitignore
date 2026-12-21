@@ -1,1 +1,6 @@
 .vscode/settings.json
+
+# Keep the data documentation, but ignore local datasets.
+/data/*
+!/data/README.md
+dataset_changes.md
