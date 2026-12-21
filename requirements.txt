@@ -7,3 +7,7 @@ psutil
 h5py
 PyYAML
 tqdm
+# Install the appropriate CUDA-enabled PyTorch build for the target machine first.
+torch>=2.6
+pytorch-lightning
+torch-geometric

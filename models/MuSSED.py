@@ -303,15 +303,17 @@ class MultiStationDilatedEncoder(nn.Module):
         num_blocks: int,
         station_attn_heads: int = 4,
         station_attn_ff_mult: int = 2,
-        station_mask_abs_sum_threshold: float = 1e1,
         feature_dropout: float = 0.0,
         attention_dropout: float = 0.0,
+        in_components: int = 3,
     ):
         super().__init__()
         if channels < 1:
             raise ValueError(f"channels must be positive, got {channels}.")
         if num_blocks < 1:
             raise ValueError(f"num_blocks must be positive, got {num_blocks}.")
+        if not isinstance(in_components, int) or isinstance(in_components, bool) or in_components < 1:
+            raise ValueError(f"in_components must be a positive integer, got {in_components}.")
         if not 0.0 <= feature_dropout <= 1.0:
             raise ValueError(
                 f"feature_dropout must be in [0, 1], got {feature_dropout}."
@@ -320,16 +322,10 @@ class MultiStationDilatedEncoder(nn.Module):
             raise ValueError(
                 f"attention_dropout must be in [0, 1], got {attention_dropout}."
             )
-        if station_mask_abs_sum_threshold < 0:
-            raise ValueError(
-                "station_mask_abs_sum_threshold must be non-negative, got "
-                f"{station_mask_abs_sum_threshold}."
-            )
-
-        self.station_mask_abs_sum_threshold = float(station_mask_abs_sum_threshold)
+        self.in_components = in_components
         self.feature_dropout = nn.Dropout(float(feature_dropout))
         self.stem = nn.Sequential(
-            nn.Conv1d(1, channels, kernel_size=17, stride=2, padding=8, bias=False),
+            nn.Conv1d(in_components, channels, kernel_size=17, stride=2, padding=8, bias=False),
             nn.BatchNorm1d(channels, eps=1e-3),
             nn.GELU(),
         )
@@ -377,28 +373,38 @@ class MultiStationDilatedEncoder(nn.Module):
             )
         return (features * (weights / denominator)[:, :, None, None]).sum(dim=1)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if x.ndim == 4 and x.shape[2] == 1:
-            x = x.squeeze(2)
-        if x.ndim != 3:
+    def forward(self, x: torch.Tensor, station_valid: torch.Tensor) -> torch.Tensor:
+        if x.ndim != 4 or x.shape[2] != self.in_components:
             raise ValueError(
-                f"Expected input [B, S, T] or [B, S, 1, T], got {tuple(x.shape)}."
+                f"Expected input [B, S, {self.in_components}, T], got {tuple(x.shape)}."
             )
-
-        missing_mask = x.abs().sum(dim=-1) <= self.station_mask_abs_sum_threshold
+        if not isinstance(station_valid, torch.Tensor) or station_valid.dtype != torch.bool:
+            raise ValueError("station_valid must be a boolean torch tensor of shape [B, S].")
+        if tuple(station_valid.shape) != tuple(x.shape[:2]):
+            raise ValueError(f"station_valid must have shape {tuple(x.shape[:2])}, got {tuple(station_valid.shape)}.")
+        if station_valid.device != x.device:
+            raise ValueError("station_valid and x must be on the same device.")
+        missing_mask = ~station_valid
         if missing_mask.all(dim=1).any():
             raise RuntimeError("At least one station must be present in every sample.")
 
-        batch_size, stations, time_steps = x.shape
+        batch_size, stations, components, time_steps = x.shape
+        valid_indices = station_valid.reshape(-1).nonzero(as_tuple=True)[0]
         valid_scale = self._valid_scale(missing_mask, x.dtype)
-        y = self.stem(x.reshape(batch_size * stations, 1, time_steps))
+        # Process only valid stations, so missing slots cannot alter batch norm.
+        valid_x = x.reshape(batch_size * stations, components, time_steps)[valid_indices]
+        valid_features = self.stem(valid_x)
+        y = valid_features.new_zeros(batch_size * stations, self.output_channels, valid_features.shape[-1])
+        y = y.index_copy(0, valid_indices, valid_features)
         y = y.reshape(batch_size, stations, self.output_channels, y.shape[-1])
         y = self.feature_dropout(y) * valid_scale
 
         station_weights: torch.Tensor | None = None
         for index, block in enumerate(self.blocks):
-            y = block(y.reshape(batch_size * stations, self.output_channels, -1))
-            y = y.reshape(batch_size, stations, self.output_channels, y.shape[-1])
+            flat = y.reshape(batch_size * stations, self.output_channels, -1)
+            valid_features = block(flat[valid_indices])
+            flat = valid_features.new_zeros(flat.shape).index_copy(0, valid_indices, valid_features)
+            y = flat.reshape(batch_size, stations, self.output_channels, flat.shape[-1])
             y = self.feature_dropout(y) * valid_scale
             if index == self.mid_attention_index:
                 y = self.mid_station_attention(y, station_key_padding_mask=missing_mask)
@@ -412,22 +418,26 @@ class MultiStationDilatedEncoder(nn.Module):
 
 
 class MuSSEDTCN(nn.Module):
-    """Single-query detector using a dilated-convolution temporal encoder."""
+    """Detector for [batch, station, component, time] with a boolean station mask.
+
+    ``in_components`` is the number of input components per station; ``channels``
+    is the number of learned features produced by the shared station encoder.
+    """
 
     def __init__(
         self,
         num_classes: int = 6,
-        channels: int = 48,
-        num_blocks: int = 10,
+        channels: int = 80,
+        num_blocks: int = 20,
         num_queries: int = 1,
         query_dim: int = 128,
         query_head_channels: int = 256,
         query_head_kernel_size: int = 3,
         station_attn_heads: int = 4,
         station_attn_ff_mult: int = 2,
-        station_mask_abs_sum_threshold: float = 1e1,
         feature_dropout: float = 0.0,
         attention_dropout: float = 0.0,
+        in_components: int = 3,
     ):
         super().__init__()
         if not 0.0 <= feature_dropout <= 1.0:
@@ -443,9 +453,9 @@ class MuSSEDTCN(nn.Module):
             num_blocks=num_blocks,
             station_attn_heads=station_attn_heads,
             station_attn_ff_mult=station_attn_ff_mult,
-            station_mask_abs_sum_threshold=station_mask_abs_sum_threshold,
             feature_dropout=feature_dropout,
             attention_dropout=attention_dropout,
+            in_components=in_components,
         )
         self.feature_dropout = nn.Dropout(float(feature_dropout))
         self.memory_projection = nn.Sequential(
@@ -466,8 +476,8 @@ class MuSSEDTCN(nn.Module):
         self.interval_output_format = "start_end"
         self.supports_temporal_attention = False
 
-    def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:
-        features = self.encoder(x)
+    def forward(self, x: torch.Tensor, station_valid: torch.Tensor) -> Dict[str, torch.Tensor]:
+        features = self.encoder(x, station_valid)
         predictions = self.detection_head(
             self.feature_dropout(self.memory_projection(features))
         )

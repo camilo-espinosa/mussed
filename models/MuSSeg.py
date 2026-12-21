@@ -4,7 +4,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from collections.abc import Sequence
 
-from utils.data.station_metadata import get_crater_coords, get_station_coords
 
 
 class StationPairMessageBlock(nn.Module):
@@ -81,78 +80,35 @@ class StationPairMessageBlock(nn.Module):
             return x
         return torch.relu(self.expand_bn(self.expand_conv(x)))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: [B, S, C, T]
+    def forward(self, x: torch.Tensor, station_valid: torch.Tensor) -> torch.Tensor:
+        # Only valid stations and valid directed pairs enter convolution/BN.
         bsz, n_stations, channels, t_len = x.shape
-        if n_stations == 1:
+        valid_idx = station_valid.reshape(-1).nonzero(as_tuple=True)[0]
+        reduced_valid = self._reduce_features(x.reshape(-1, channels, t_len)[valid_idx])
+        reduced = reduced_valid.new_zeros(bsz * n_stations, self.station_message_channels, t_len)
+        reduced = reduced.index_copy(0, valid_idx, reduced_valid).reshape(bsz, n_stations, -1, t_len)
+        pair_mask = station_valid[:, :, None] & station_valid[:, None, :]
+        pair_mask = pair_mask & ~torch.eye(n_stations, dtype=torch.bool, device=x.device)[None]
+        batch_idx, dest_idx, src_idx = pair_mask.nonzero(as_tuple=True)
+        if batch_idx.numel() == 0:
             return x
-
-        x_reduced = self._reduce_features(x.reshape(bsz * n_stations, channels, t_len))
-        x_reduced = x_reduced.reshape(
-            bsz, n_stations, self.station_message_channels, t_len
-        )
-
-        aggregated = x.new_zeros((bsz, n_stations, channels, t_len))
-
-        for i in range(n_stations):
-            x_i = x_reduced[:, i, :, :]
-
-            if self.aggregation == "sum":
-                agg_i_reduced = x.new_zeros((bsz, self.station_message_channels, t_len))
-                for j in range(n_stations):
-                    if i == j:
-                        continue
-                    x_j = x_reduced[:, j, :, :]
-                    msg_in = torch.cat([x_i, x_j], dim=1)
-                    msg = self.message_conv(msg_in)
-                    msg = self.message_bn(msg)
-                    msg = torch.relu(msg)
-                    msg = self.message_dropout(msg)
-                    agg_i_reduced = agg_i_reduced + msg
-
-                agg_i = self._expand_messages(agg_i_reduced)
-            else:
-                # Pass 1: compute attention logits only (small tensor [B, S]).
-                large_neg = torch.finfo(x.dtype).min
-                scores_i = x.new_full((bsz, n_stations), large_neg)
-                for j in range(n_stations):
-                    if i == j:
-                        continue
-
-                    x_j = x_reduced[:, j, :, :]
-                    msg_in = torch.cat([x_i, x_j], dim=1)
-                    msg = self.message_conv(msg_in)
-                    msg = self.message_bn(msg)
-                    msg = torch.relu(msg)
-                    msg = self.message_dropout(msg)
-
-                    score_feat = torch.relu(self.score_conv(msg))
-                    score_feat = score_feat.mean(dim=-1)
-                    scores_i[:, j] = self.score_fc(score_feat).squeeze(-1)
-
-                weights_i = torch.softmax(scores_i, dim=1)
-
-                # Pass 2: recompute messages and accumulate weighted sum without stacking.
-                agg_i_reduced = x.new_zeros((bsz, self.station_message_channels, t_len))
-                for j in range(n_stations):
-                    if i == j:
-                        continue
-
-                    x_j = x_reduced[:, j, :, :]
-                    msg_in = torch.cat([x_i, x_j], dim=1)
-                    msg = self.message_conv(msg_in)
-                    msg = self.message_bn(msg)
-                    msg = torch.relu(msg)
-                    msg = self.message_dropout(msg)
-
-                    w_j = weights_i[:, j][:, None, None]
-                    agg_i_reduced = agg_i_reduced + w_j * msg
-
-                agg_i = self._expand_messages(agg_i_reduced)
-
-            aggregated[:, i, :, :] = agg_i
-
-        return x + aggregated
+        messages = torch.cat((reduced[batch_idx, dest_idx], reduced[batch_idx, src_idx]), dim=1)
+        messages = self.message_dropout(torch.relu(self.message_bn(self.message_conv(messages))))
+        if self.aggregation == "attention":
+            scores = self.score_fc(torch.relu(self.score_conv(messages)).mean(dim=-1)).squeeze(-1)
+            score_matrix = x.new_full((bsz, n_stations, n_stations), -torch.inf)
+            score_matrix[batch_idx, dest_idx, src_idx] = scores
+            has_neighbour = pair_mask.any(dim=-1)
+            score_matrix = torch.where(has_neighbour[:, :, None], score_matrix, torch.zeros_like(score_matrix))
+            weights = torch.softmax(score_matrix, dim=-1)[batch_idx, dest_idx, src_idx]
+            messages = messages * weights[:, None, None]
+        flat_dest = batch_idx * n_stations + dest_idx
+        aggregated = messages.new_zeros(bsz * n_stations, self.station_message_channels, t_len)
+        aggregated = aggregated.index_add(0, flat_dest, messages)
+        active = pair_mask.any(dim=-1).reshape(-1).nonzero(as_tuple=True)[0]
+        expanded = self._expand_messages(aggregated[active])
+        result = x.new_zeros(bsz * n_stations, channels, t_len).index_copy(0, active, expanded)
+        return x + result.reshape(bsz, n_stations, channels, t_len)
 
 
 class StationAttentionBlock(nn.Module):
@@ -188,7 +144,7 @@ class StationAttentionBlock(nn.Module):
         )
 
     def forward(
-        self, x: torch.Tensor, dist_bias: torch.Tensor | None = None
+        self, x: torch.Tensor, station_valid: torch.Tensor, dist_bias: torch.Tensor | None = None
     ) -> torch.Tensor:
         # x: [B, S, C, T]
         pooled = x.mean(dim=-1)
@@ -199,13 +155,14 @@ class StationAttentionBlock(nn.Module):
             pooled_norm,
             pooled_norm,
             attn_mask=dist_bias if dist_bias is not None else None,
+            key_padding_mask=~station_valid,
             need_weights=False,
         )
         pooled = pooled + attn_out
         pooled = pooled + self.ff(self.norm2(pooled))
 
         station_update = pooled[:, :, :, None]
-        return x + station_update
+        return (x + station_update).masked_fill(~station_valid[:, :, None, None], 0)
 
 
 class MuSSeg(nn.Module):
@@ -240,6 +197,7 @@ class MuSSeg(nn.Module):
         use_distance_attn_bias: bool = False,
         use_distance_bottleneck_emb: bool = False,
         use_station_weighted_skips: bool = False,
+        in_components: int = 3,
         **kwargs,
     ):
 
@@ -254,6 +212,9 @@ class MuSSeg(nn.Module):
             station_attention_levels = []
 
         self.in_channels = in_channels
+        if not isinstance(in_components, int) or isinstance(in_components, bool) or in_components < 1:
+            raise ValueError("in_components must be a positive integer")
+        self.in_components = in_components
         self.classes = classes
         self.norm = norm
         self.depth = depth
@@ -287,78 +248,9 @@ class MuSSeg(nn.Module):
         self.use_distance_attn_bias = bool(use_distance_attn_bias)
         self.use_distance_bottleneck_emb = bool(use_distance_bottleneck_emb)
         self.use_station_weighted_skips = bool(use_station_weighted_skips)
-        distance_features_enabled = (
-            self.use_distance_attn_bias or self.use_distance_bottleneck_emb
-        )
-        self.volcano_name = volcano_name
-
-        if distance_features_enabled and self.volcano_name is None:
-            raise ValueError(
-                "volcano_name is required when use_distance_attn_bias or "
-                "use_distance_bottleneck_emb is True"
-            )
-        if self.use_distance_attn_bias and self.station_interaction != "late_attention":
-            raise ValueError(
-                "use_distance_attn_bias requires station_interaction='late_attention'"
-            )
-
-        if distance_features_enabled:
-            station_items = list(get_station_coords(self.volcano_name).items())
-            crater_lon, crater_lat = get_crater_coords(self.volcano_name)
-            lat_mean = float(np.mean([lat for _, (_, lat) in station_items]))
-            km_per_deg_lon = 111.0 * np.cos(np.radians(lat_mean))
-            km_per_deg_lat = 111.0
-            raw_dists = np.array(
-                [
-                    np.sqrt(
-                        ((lon - crater_lon) * km_per_deg_lon) ** 2
-                        + ((lat - crater_lat) * km_per_deg_lat) ** 2
-                    )
-                    for _, (lon, lat) in station_items
-                ],
-                dtype=np.float32,
-            )
-            n_stations = int(raw_dists.shape[0])
-            if n_stations == 1:
-                normalized = np.ones((1,), dtype=np.float32)
-            else:
-                min_dist = float(np.min(raw_dists))
-                max_dist = float(np.max(raw_dists))
-                dist_span = max_dist - min_dist
-                if dist_span <= 0.0:
-                    raise ValueError(
-                        "station distances must span a positive range when more than one station is present."
-                    )
-                min_score = 1.0 / float(n_stations)
-                normalized = 1.0 - (1.0 - min_score) * (
-                    (raw_dists - min_dist) / dist_span
-                )
-                normalized = normalized.astype(np.float32)
-            if not np.all(np.isfinite(normalized)):
-                raise ValueError(
-                    "station distance scores must be finite for distance-aware features."
-                )
-            self.register_buffer(
-                "station_dist",
-                torch.from_numpy(normalized[:, None]),
-            )
-            closest_idx = int(np.argmin(raw_dists))
-            farthest_idx = int(np.argmax(raw_dists))
-            closest_name = str(station_items[closest_idx][0])
-            farthest_name = str(station_items[farthest_idx][0])
-            print(
-                "[MuSSeg][station_dist] "
-                f"volcano={self.volcano_name} "
-                f"closest={closest_name} "
-                f"km={float(raw_dists[closest_idx]):.3f} "
-                f"score={float(normalized[closest_idx]):.3f} | "
-                f"farthest={farthest_name} "
-                f"km={float(raw_dists[farthest_idx]):.3f} "
-                f"score={float(normalized[farthest_idx]):.3f}"
-            )
-            self.distance_merge_gamma = nn.Parameter(torch.tensor(1.0))
-        else:
-            self.station_dist = None
+        if self.use_distance_attn_bias or self.use_distance_bottleneck_emb:
+            raise ValueError("Distance-based features are unavailable: MuSSeg does not use station metadata.")
+        self.station_dist = None
 
         if self.use_station_weighted_skips:
             self.skip_merge_alpha = nn.Parameter(torch.tensor(0.5))
@@ -446,7 +338,7 @@ class MuSSeg(nn.Module):
             dilation=self.encoder_dilations[0],
         )
         self.inc_shared = nn.Conv1d(
-            1,
+            self.in_components,
             self.filters_root,
             self.encoder_kernel_sizes[0],
             padding="same",
@@ -675,9 +567,9 @@ class MuSSeg(nn.Module):
         return torch.cat([skip, x], dim=1)
 
     @staticmethod
-    def _station_max(x: torch.Tensor) -> torch.Tensor:
+    def _station_max(x: torch.Tensor, station_valid: torch.Tensor) -> torch.Tensor:
         # x: [B, S, C, T]
-        return x.max(dim=1).values
+        return x.masked_fill(~station_valid[:, :, None, None], -torch.inf).max(dim=1).values
 
     def _station_distance_prior_logits(
         self,
@@ -702,6 +594,7 @@ class MuSSeg(nn.Module):
     def _merge_stations(
         self,
         x: torch.Tensor,
+        station_valid: torch.Tensor,
         learned_logits: torch.Tensor | None = None,
     ) -> torch.Tensor:
         # x: [B, S, C, T] -> merged [B, C, T]
@@ -717,8 +610,8 @@ class MuSSeg(nn.Module):
 
         if self.station_dist is None:
             if learned_logits is None:
-                return self._station_max(x)
-            station_weights = torch.softmax(learned_logits, dim=1)
+                return self._station_max(x, station_valid)
+            station_weights = torch.softmax(learned_logits.masked_fill(~station_valid, -torch.inf), dim=1)
             return (x * station_weights[:, :, None, None]).sum(dim=1)
 
         dist_logits = self._station_distance_prior_logits(
@@ -727,19 +620,19 @@ class MuSSeg(nn.Module):
             dtype=x.dtype,
         )
         gamma = self.distance_merge_gamma.to(device=x.device, dtype=x.dtype)
-        dist_logits = gamma * dist_logits[None, :]
+        dist_logits = (gamma * dist_logits[None, :]).masked_fill(~station_valid, -torch.inf)
         if learned_logits is None:
             station_weights = torch.softmax(dist_logits, dim=1)
         else:
             station_weights = torch.softmax(learned_logits + dist_logits, dim=1)
         return (x * station_weights[:, :, None, None]).sum(dim=1)
 
-    def _station_attn_merge(self, x: torch.Tensor) -> torch.Tensor:
+    def _station_attn_merge(self, x: torch.Tensor, station_valid: torch.Tensor) -> torch.Tensor:
         # x: [B, S, C, T] -> merged [B, C, T]
         pooled = x.mean(dim=-1)
         pooled = self.station_merge_attn_norm(pooled)
         station_logits = self.station_merge_attn_score(pooled).squeeze(-1)
-        return self._merge_stations(x, learned_logits=station_logits)
+        return self._merge_stations(x, station_valid, learned_logits=station_logits)
 
     def _weighted_skip_station_logits_from_levels(
         self, descriptors_by_level: list[torch.Tensor]
@@ -799,14 +692,16 @@ class MuSSeg(nn.Module):
         return dist.to(device=device, dtype=dtype)
 
     def _apply_station_conv(
-        self, x: torch.Tensor, conv: nn.Conv1d, bn: nn.BatchNorm1d
+        self, x: torch.Tensor, conv: nn.Conv1d, bn: nn.BatchNorm1d,
+        station_valid: torch.Tensor,
     ) -> torch.Tensor:
         # x: [B, S, C, T] -> apply Conv/BN station-wise with shared weights.
         bsz, n_stations, channels, t_len = x.shape
-        y = x.reshape(bsz * n_stations, channels, t_len)
-        y = self.activation(bn(conv(y)))
-        y = self.feature_dropout(y)
-        return y.reshape(bsz, n_stations, y.shape[1], y.shape[2])
+        indices = station_valid.reshape(-1).nonzero(as_tuple=True)[0]
+        y = x.reshape(bsz * n_stations, channels, t_len)[indices]
+        y = self.feature_dropout(self.activation(bn(conv(y))))
+        flat = y.new_zeros(bsz * n_stations, y.shape[1], y.shape[2]).index_copy(0, indices, y)
+        return flat.reshape(bsz, n_stations, y.shape[1], y.shape[2])
 
     def _pad_shared_downsample(
         self,
@@ -829,17 +724,19 @@ class MuSSeg(nn.Module):
         y = F.pad(y, (pad_left, pad_right), "constant", 0)
         return y.reshape(bsz, n_stations, channels, y.shape[-1])
 
-    def forward(self, x: torch.Tensor, logits: bool = True) -> torch.Tensor:
-        if x.ndim == 4 and x.shape[2] == 1:
-            x = x[:, :, 0, :]
-        if x.ndim != 3:
-            raise ValueError(
-                "shared_station_encoder=True expects input shape [B, S, T] "
-                f"or [B, S, 1, T]. Got shape: {tuple(x.shape)}"
-            )
+    def forward(self, x: torch.Tensor, station_valid: torch.Tensor, logits: bool = True) -> torch.Tensor:
+        if x.ndim != 4 or x.shape[2] != self.in_components:
+            raise ValueError(f"Expected input [B, S, {self.in_components}, T], got {tuple(x.shape)}")
+        if not isinstance(station_valid, torch.Tensor) or station_valid.dtype != torch.bool:
+            raise ValueError("station_valid must be a boolean torch tensor of shape [B, S]")
+        if tuple(station_valid.shape) != tuple(x.shape[:2]):
+            raise ValueError(f"station_valid must have shape {tuple(x.shape[:2])}, got {tuple(station_valid.shape)}")
+        if station_valid.device != x.device:
+            raise ValueError("station_valid and x must be on the same device")
+        if (~station_valid).all(dim=1).any():
+            raise ValueError("At least one station must be present in every sample")
 
-        x = x[:, :, None, :]
-        x = self._apply_station_conv(x, self.inc_shared, self.in_bn_shared)
+        x = self._apply_station_conv(x, self.inc_shared, self.in_bn_shared, station_valid)
 
         skips = []
         station_level_descriptors = []
@@ -847,10 +744,10 @@ class MuSSeg(nn.Module):
             self.use_station_weighted_skips or self.station_dist is not None
         )
         for level, (conv_same, bn1, conv_down, bn2) in enumerate(self.down_branch):
-            x = self._apply_station_conv(x, conv_same, bn1)
+            x = self._apply_station_conv(x, conv_same, bn1, station_valid)
 
             if level in self.station_message_levels:
-                x = self.station_message_blocks[str(level)](x)
+                x = self.station_message_blocks[str(level)](x, station_valid)
 
             if level in self.station_attention_levels:
                 if self.use_distance_attn_bias:
@@ -866,10 +763,10 @@ class MuSSeg(nn.Module):
                         dist_diff.unsqueeze(-1)
                     ).squeeze(-1)
                     x = self.station_attention_blocks[str(level)](
-                        x, dist_bias=dist_bias
+                        x, station_valid, dist_bias=dist_bias
                     )
                 else:
-                    x = self.station_attention_blocks[str(level)](x)
+                    x = self.station_attention_blocks[str(level)](x, station_valid)
 
             if self.use_station_weighted_skips:
                 descriptor = x.mean(dim=-1)
@@ -877,24 +774,24 @@ class MuSSeg(nn.Module):
                 station_level_descriptors.append(descriptor)
 
             if conv_down is not None:
-                skips.append(x if store_station_skips else self._station_max(x))
+                skips.append(x if store_station_skips else self._station_max(x, station_valid))
                 x = self._pad_shared_downsample(
                     x,
                     kernel_size=self.encoder_kernel_sizes[level],
                     stride=self.encoder_strides[level],
                     dilation=self.encoder_dilations[level],
                 )
-                x = self._apply_station_conv(x, conv_down, bn2)
+                x = self._apply_station_conv(x, conv_down, bn2, station_valid)
 
         collapsed_before_bottleneck = False
         if self.bottleneck_attention:
             if self.pre_bottleneck_station_attn_merge:
-                x = self._station_attn_merge(x)
+                x = self._station_attn_merge(x, station_valid)
                 x = self._apply_bottleneck_attention(x)
                 collapsed_before_bottleneck = True
             elif self.station_interaction == "none":
                 # Shared-encoder baseline: fuse stations before temporal bottleneck attention.
-                x = self._merge_stations(x)
+                x = self._merge_stations(x, station_valid)
                 x = self._apply_bottleneck_attention(x)
                 collapsed_before_bottleneck = True
             else:
@@ -924,9 +821,9 @@ class MuSSeg(nn.Module):
                     raise ValueError(
                         "skip logits are required for weighted station bottleneck merging."
                     )
-                x = self._merge_stations(x, learned_logits=skip_logits)
+                x = self._merge_stations(x, station_valid, learned_logits=skip_logits)
             else:
-                x = self._merge_stations(x)
+                x = self._merge_stations(x, station_valid)
 
         for (conv_up, bn1, conv_same, bn2), skip in zip(self.up_branch, skips[::-1]):
             x = self.activation(bn1(conv_up(x)))
@@ -938,12 +835,12 @@ class MuSSeg(nn.Module):
                         raise ValueError(
                             "skip logits are required for weighted station skip merging."
                         )
-                    weighted = self._merge_stations(skip, learned_logits=skip_logits)
-                    base = self._merge_stations(skip)
+                    weighted = self._merge_stations(skip, station_valid, learned_logits=skip_logits)
+                    base = self._merge_stations(skip, station_valid)
                     alpha = self.skip_merge_alpha.clamp(0.0, 1.0)
                     skip = alpha * weighted + (1.0 - alpha) * base
                 else:
-                    skip = self._merge_stations(skip)
+                    skip = self._merge_stations(skip, station_valid)
 
             x = self._merge_skip(skip, x)
             x = self.activation(bn2(conv_same(x)))

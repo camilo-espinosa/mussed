@@ -11,7 +11,7 @@ class PhaseNet(nn.Module):
 
     def __init__(
         self,
-        in_channels=8,
+        in_channels=3,
         classes=6,
         out_channels=None,
         depth=5,
@@ -28,6 +28,8 @@ class PhaseNet(nn.Module):
         if out_channels is not None:
             classes = out_channels
 
+        if not isinstance(in_channels, int) or isinstance(in_channels, bool) or in_channels < 1:
+            raise ValueError("in_channels must be a positive component count")
         self.in_channels = in_channels
         self.classes = classes
         self.norm = norm
@@ -44,8 +46,8 @@ class PhaseNet(nn.Module):
         self.feature_dropout = nn.Identity()
         self.final_dropout = nn.Identity()
 
-        self.inc = nn.Conv1d(
-            self.in_channels, self.filters_root, self.kernel_size, padding="same"
+        self.inc = nn.Conv2d(
+            self.in_channels, self.filters_root, (1, self.kernel_size), padding="same"
         )
         self.in_bn = nn.BatchNorm1d(self.filters_root, eps=1e-3)
         self.down_branch = nn.ModuleList()
@@ -111,8 +113,19 @@ class PhaseNet(nn.Module):
         self.out = nn.Conv1d(last_filters, self.classes, 1, padding="same")
         self.softmax = torch.nn.Softmax(dim=1)
 
-    def forward(self, x, logits=True, **kwargs):
-        x = self.activation(self.in_bn(self.inc(x)))
+    def forward(self, x, station_valid, logits=True, **kwargs):
+        if x.ndim != 4 or x.shape[2] != self.in_channels:
+            raise ValueError(f"Expected [B, S, {self.in_channels}, T], got {tuple(x.shape)}")
+        if not isinstance(station_valid, torch.Tensor) or station_valid.dtype != torch.bool:
+            raise ValueError("station_valid must be a boolean tensor with shape [B, S]")
+        if tuple(station_valid.shape) != tuple(x.shape[:2]) or station_valid.device != x.device:
+            raise ValueError("station_valid must have shape [B, S] and be on the input device")
+        if (~station_valid).all(dim=1).any():
+            raise ValueError("At least one station must be present in every sample")
+        x = x.masked_fill(~station_valid[:, :, None, None], 0).permute(0, 2, 1, 3)
+        x = self.inc(x).masked_fill(~station_valid[:, None, :, None], 0)
+        x = x.sum(dim=2) / station_valid.sum(dim=1)[:, None, None]
+        x = self.activation(self.in_bn(x))
         x = self.feature_dropout(x)
 
         skips = []
